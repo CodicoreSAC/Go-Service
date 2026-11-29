@@ -1,6 +1,7 @@
 package kardex
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -266,4 +267,75 @@ func TestGenerateAllKeepsMovementsFor13_1(t *testing.T) {
 	if len(insumos[0].Kardex.Movimientos) != 1 {
 		t.Errorf("movements consumed by completo: len=%d, want 1", len(insumos[0].Kardex.Movimientos))
 	}
+}
+
+// sunat13ContentBottom returns the lowest Y reached by the 13.1 block content: the
+// table ends with a trailing pdf.Ln(5) spacer that is not content.
+func sunat13ContentBottom(pdf *gofpdf.Fpdf) float64 { return pdf.GetY() - 5 }
+
+// assertSunat13InBounds fails when the last drawn content passes the printable bottom
+// (maxContentY). With auto page break disabled gofpdf would silently overflow.
+func assertSunat13InBounds(t *testing.T, gen *Generator, pdf *gofpdf.Fpdf, label string) {
+	t.Helper()
+	if bottom, maxY := sunat13ContentBottom(pdf), gen.maxContentY(pdf); bottom > maxY+1e-9 {
+		t.Errorf("%s: content bottom %.3f exceeds printable bottom %.3f", label, bottom, maxY)
+	}
+}
+
+// A 13.1 product block that starts near the page bottom must not spawn near-blank pages:
+// at most one page break may happen (the block moves whole to the next page), and no
+// content may overflow the printable area.
+func TestSunat13NoBlankPagesNearPageBottom(t *testing.T) {
+	noMovements := sampleInsumos(false)[0]
+	noInitial := sampleInsumos(true)[0]
+	noInitial.Kardex.Initial = nil
+	noMovementsNoInitial := sampleInsumos(false)[0]
+	noMovementsNoInitial.Kardex.Initial = nil
+	casos := []struct {
+		name   string
+		insumo KardexInsumo
+	}{
+		{"with movements", sampleInsumos(true)[0]},
+		// No valid movements: exercises the "Sin comprobantes SUNAT" note guard.
+		{"no movements", noMovements},
+		// Initial nil: keep-together block has no S. INICIAL row.
+		{"no initial", noInitial},
+		{"no movements no initial", noMovementsNoInitial},
+	}
+	cfg := config.Default()
+	for _, c := range casos {
+		t.Run(c.name, func(t *testing.T) {
+			for off := 4.0; off <= 30.0; off += 0.25 {
+				gen := NewGenerator(Institution{RazonSocial: "Test", RUC: "1"}, "Periodo", cfg, "P", "simple", false)
+				insumo := c.insumo
+				pdf := gen.createNewPDF()
+				pdf.AddPage()
+				_, h := pdf.GetPageSize()
+				pdf.SetY(h - off)
+				gen.addSUNAT13InsumoTable(pdf, &insumo, 1, 1)
+				label := fmt.Sprintf("offset %.2f", off)
+				if pdf.PageCount() > 2 {
+					t.Errorf("%s: PageCount = %d, want <= 2", label, pdf.PageCount())
+				}
+				if apb, _ := pdf.GetAutoPageBreak(); !apb {
+					t.Errorf("%s: auto page break not restored", label)
+				}
+				assertSunat13InBounds(t, gen, pdf, label)
+			}
+		})
+	}
+}
+
+// A 13.1 product block that fits on the current page must not add any page.
+func TestSunat13FitsOnSinglePage(t *testing.T) {
+	cfg := config.Default()
+	gen := NewGenerator(Institution{RazonSocial: "Test", RUC: "1"}, "Periodo", cfg, "P", "simple", false)
+	insumo := sampleInsumos(true)[0]
+	pdf := gen.createNewPDF()
+	pdf.AddPage()
+	gen.addSUNAT13InsumoTable(pdf, &insumo, 1, 1)
+	if pdf.PageCount() != 1 {
+		t.Errorf("PageCount = %d, want 1", pdf.PageCount())
+	}
+	assertSunat13InBounds(t, gen, pdf, "fits")
 }

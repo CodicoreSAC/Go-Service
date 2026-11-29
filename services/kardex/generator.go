@@ -576,6 +576,24 @@ func (g *Generator) addSUNAT13InsumoTable(pdf *gofpdf.Fpdf, insumo *KardexInsumo
 	pageWidth, _ := pdf.GetPageSize()
 	available := pageWidth - leftMargin - rightMargin
 
+	// Manual page breaks only: with auto-break on, any cell drawn via SetXY in the
+	// bottom (h-7.2, h-5] band triggers a break per cell and yields near-blank pages.
+	apb, apbMargin := pdf.GetAutoPageBreak()
+	pdf.SetAutoPageBreak(false, apbMargin)
+	defer pdf.SetAutoPageBreak(apb, apbMargin)
+
+	maxY := g.maxContentY(pdf)
+
+	// Keep the title, both header rows and the S. INICIAL row together
+	const titleH, headerRowsH = 5.0, 3.5 * 2
+	blockH := titleH + headerRowsH
+	if insumo.Kardex.Initial != nil {
+		blockH += rowHeight(1)
+	}
+	if pdf.GetY()+blockH > maxY {
+		pdf.AddPage()
+	}
+
 	// Título del producto — truncado al ancho disponible (denominaciones largas)
 	pdf.SetFont("Arial", "B", 7)
 	titleTxt := fitCellText(pdf, fmt.Sprintf("Producto %d/%d: %s (%s)", index, total, denomination, elementCode), available)
@@ -592,7 +610,6 @@ func (g *Generator) addSUNAT13InsumoTable(pdf *gofpdf.Fpdf, insumo *KardexInsumo
 		cw[i] = (r / totalRatio) * available
 	}
 
-	maxY := g.maxContentY(pdf)
 	padX := 0.6 // padding horizontal de celda (el vertical ya es simétrico via cellGap)
 
 	// Fila 1: colspanes
@@ -757,6 +774,9 @@ func (g *Generator) addSUNAT13InsumoTable(pdf *gofpdf.Fpdf, insumo *KardexInsumo
 	g.renderSunat13BalanceRow(pdf, cw, leftMargin, padX, "S. FINAL", finCant, finPrecio, finParcial)
 
 	if len(validMovements) == 0 {
+		if pdf.GetY()+4 > maxY {
+			pdf.AddPage()
+		}
 		pdf.SetFont("Arial", "I", 5.5)
 		pdf.SetTextColor(0, 0, 0)
 		pdf.CellFormat(0, 4, shared.ToLatin("Sin comprobantes SUNAT en el período"), "", 1, "L", false, 0, "")
